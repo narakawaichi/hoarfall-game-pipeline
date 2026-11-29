@@ -57,14 +57,43 @@ def similarity(query: str, title: str, threshold: float = 0.82) -> float:
 
 
 # ---- 镜像站索引 ----
+def _match_bracket(text: str, start: int) -> int:
+    """从 start（一个 [ ）起做括号配对扫描，跳过字符串与转义，返回匹配的 ] 下标。"""
+    depth = 0
+    quote = ""
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("\"", "'", "`"):
+            quote = ch
+            continue
+        if ch in "[{(":
+            depth += 1
+        elif ch in "]})":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def parse_index_js(text: str) -> list[dict]:
     start = text.find("var allArticles")
     if start < 0:
         start = text.find("allArticles")
     lb = text.find("[", start)
-    rb = text.rfind("]")
-    if lb < 0 or rb <= lb:
+    if lb < 0:
         raise ValueError("search-data.js 里找不到 allArticles 数组")
+    rb = _match_bracket(text, lb)
+    if rb <= lb:
+        raise ValueError("search-data.js 里 allArticles 数组没有闭合")
     payload = text[lb : rb + 1]
     data = json.loads(payload)
     if not isinstance(data, list):

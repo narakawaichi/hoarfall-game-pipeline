@@ -62,11 +62,20 @@ def _same_file(a: str, b: str) -> bool:
 
 
 class PipelineEngine:
-    def __init__(self, cfg, cloud, state, logger: Callable[[str], None] | None = None):
+    def __init__(
+        self,
+        cfg,
+        cloud,
+        state,
+        logger: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ):
         self.cfg = cfg
         self.cloud = cloud
         self.state = state
         self.log = logger or (lambda msg: None)
+        # 取消检查：MCP 客户端发 notifications/cancelled 后，逐文件 / 逐层循环里尽快退出。
+        self.cancel = cancel or (lambda: False)
         self.bz = cfg.path("paths.bandizip")
         if not self.bz or not os.path.exists(self.bz):
             raise PipelineError(f"Bandizip 不存在：{self.bz or '(未配置 paths.bandizip)'}")
@@ -81,6 +90,9 @@ class PipelineEngine:
         self.upload_root = str(cfg.get("baidu.upload_root", "/游戏补档")).rstrip("/") or "/"
         self.pack_cfg = cfg.get("pack") or {}
         self.vol_mb = int(self.pack_cfg.get("volume_mb", 2048))
+        max_vol_mb = int(self.pack_cfg.get("max_volume_mb") or 0)
+        if max_vol_mb > 0:
+            self.vol_mb = min(self.vol_mb, max_vol_mb)
         self.level = int(self.pack_cfg.get("level", 5))
         self.min_volumes = int(self.pack_cfg.get("min_volumes", 2))
         self.bz_timeout = int(self.pack_cfg.get("timeout", 14400))
@@ -113,6 +125,8 @@ class PipelineEngine:
         self.log(f"待下载 {len(files)} 个文件，共 {total / 1024 ** 3:.2f} GB")
         started = time.time()
         for f in files:
+            if self.cancel():
+                raise PipelineError(f"已被用户取消（下载 {f['name']} 前）")
             dest = os.path.join(dl, f["name"])
             result = self.cloud.download_file(f["path"], dest, size=f["size"])
             if result.get("skipped"):
@@ -156,6 +170,8 @@ class PipelineEngine:
         cur = archive
         last = workdir
         for depth in range(8):
+            if self.cancel():
+                raise PipelineError(f"已被用户取消（解压第 {depth + 1} 层前）")
             out = os.path.join(workdir, "L%d" % depth)
             os.makedirs(out, exist_ok=True)
             rc, msg = _run([self.bz, "x", "-y", "-o:" + out, cur], self.bz_timeout)

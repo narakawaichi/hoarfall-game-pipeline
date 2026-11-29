@@ -54,6 +54,9 @@ class McpServer:
         self._tool_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._last_progress = 0.0
+        # requestId -> Event：notifications/cancelled 用它把长任务叫停。
+        self._cancels: dict[Any, threading.Event] = {}
+        self._cancels_lock = threading.Lock()
 
     # ---- 输出 ----
     def send(self, message: dict) -> None:
@@ -109,9 +112,12 @@ class McpServer:
             )
 
         def run() -> None:
+            with self._cancels_lock:
+                self._cancels[msg_id] = cancel
             try:
                 ctx = self.context()
                 ctx._emit = emit
+                ctx._cancel = cancel
                 with self._tool_lock:
                     result = call_tool(ctx, name, args if isinstance(args, dict) else {})
                 text = json.dumps(result, ensure_ascii=False, default=str)
@@ -142,8 +148,35 @@ class McpServer:
                         },
                     }
                 )
+            finally:
+                with self._cancels_lock:
+                    self._cancels.pop(msg_id, None)
 
         threading.Thread(target=run, name=f"tool-{name}", daemon=True).start()
+
+    # ---- 取消 ----
+    @staticmethod
+    def _cancel_keys(request_id: Any) -> list[Any]:
+        """客户端可能把 requestId 传成字符串或数字，两种都试。"""
+        keys: list[Any] = [request_id]
+        if isinstance(request_id, str) and request_id.lstrip("-").isdigit():
+            keys.append(int(request_id))
+        elif isinstance(request_id, int):
+            keys.append(str(request_id))
+        return keys
+
+    def cancel(self, request_id: Any) -> bool:
+        with self._cancels_lock:
+            event = None
+            for key in self._cancel_keys(request_id):
+                event = self._cancels.get(key)
+                if event is not None:
+                    break
+        if event is None:
+            return False
+        event.set()
+        log(f"收到取消通知 requestId={request_id!r}")
+        return True
 
     # ---- 分发 ----
     def dispatch(self, message: dict) -> None:
@@ -209,7 +242,13 @@ class McpServer:
         if method == "logging/setLevel":
             self.send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
             return
-        if method in ("notifications/cancelled", "notifications/roots/list_changed"):
+        if method == "notifications/cancelled":
+            params = params if isinstance(params, dict) else {}
+            rid = params.get("requestId")
+            if rid is not None:
+                self.cancel(rid)
+            return
+        if method == "notifications/roots/list_changed":
             return
         if is_notification:
             return
