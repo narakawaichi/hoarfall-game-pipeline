@@ -93,6 +93,9 @@ class McpServer:
         args = params.get("arguments") or {}
         token = (params.get("_meta") or {}).get("progressToken")
         cancel = threading.Event()
+        # 先登记再起线程，避免客户端在这之前就发取消通知而丢掉。
+        with self._cancels_lock:
+            self._cancels[msg_id] = cancel
 
         def emit(pct: float, message: str) -> None:
             if not token or cancel.is_set():
@@ -112,8 +115,6 @@ class McpServer:
             )
 
         def run() -> None:
-            with self._cancels_lock:
-                self._cancels[msg_id] = cancel
             try:
                 ctx = self.context()
                 ctx._emit = emit
