@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """MCP 工具实现。
 
-十个工具对应完整链路：
+十一个工具对应完整链路：
 collect_requests → dedupe_against_site → search_sources → screen_images
 → build_package → upload_baidu / upload_quark → share_links → create_article
-pipeline_status 随时查进度。
+pipeline_status 随时查进度；mark_existing_articles 给已发布文章补 AI 标识（可选）。
 
 幂等：每一步先看 state.json 里同编号的阶段记录，文件仍在就跳过；force=true 强制重跑。
 """
@@ -1042,8 +1042,13 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
     categories = args.get("categories")
     if not categories:
         main_cat = int(ctx.cfg.get("wordpress.pe_category_id" if plat == "PC+PE" else "wordpress.pc_category_id", 5))
-        topic_cat = int(ctx.cfg.get("wordpress.topic_category_id", 93) or 0)
-        categories = [main_cat] + ([topic_cat] if topic_cat and topic_cat != main_cat else [])
+        categories = [main_cat]
+    topics = args.get("topics")
+    if topics is None:
+        # 兼容旧配置键名 topic_category_id
+        topic_id = int(ctx.cfg.get("wordpress.topic_id") or ctx.cfg.get("wordpress.topic_category_id") or 0)
+        topics = [topic_id] if topic_id > 0 else []
+    topics = [int(x) for x in (topics or []) if int(x) > 0]
     tags = args.get("tags")
     if tags is None:
         tags = tags_of(title, ctx.cfg.get("article.tag_map"))
@@ -1072,6 +1077,8 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         "tags": tags,
         "meta": meta,
     }
+    if topics:
+        payload["topics"] = topics
     if image_ids:
         payload["featured_media"] = image_ids[0]
 
@@ -1082,6 +1089,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
             "title": title,
             "status": status,
             "categories": payload["categories"],
+            "topics": payload.get("topics", []),
             "tags": tags,
             "meta": meta,
             "images": image_urls,
@@ -1106,6 +1114,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         "quark": quark_links,
         "source_url": source_url,
         "categories": payload["categories"],
+        "topics": payload.get("topics", []),
         "tags": tags,
         "meta": meta,
         "ai_generated": ai_enabled,
@@ -1181,6 +1190,47 @@ def pipeline_status(ctx: ToolContext, args: dict) -> dict:
             "create_article": "生成并发布文章",
             "done": "全流程完成",
         },
+    }
+
+
+# ---------------------------------------------------------------- 工具 11
+
+def mark_existing_articles(ctx: ToolContext, args: dict) -> dict:
+    """给已发布文章补 AI 标识；会改正文，务必先 dry_run。"""
+    raw_ids = args.get("post_ids") or []
+    if not isinstance(raw_ids, list):
+        raw_ids = [raw_ids]
+    ids: list[int] = []
+    for item in raw_ids:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            raise ToolError(f"post_ids 含非整数：{item!r}")
+        if value > 0 and value not in ids:
+            ids.append(value)
+    if not ids:
+        raise ToolError("缺少 post_ids（要补 AI 标识的文章 ID）")
+    if len(ids) > 200:
+        raise ToolError("一次最多 200 篇")
+    ai_cfg = ctx.cfg.get("article.ai_marker")
+    if ai_cfg is False:
+        ai_cfg = {"enabled": False}
+    elif not isinstance(ai_cfg, dict):
+        ai_cfg = {}
+    note_arg = args.get("note")
+    tag_arg = args.get("tag")
+    # 注意：note 必须与 Python 侧默认文案一致，否则 PHP 会判成「没标过」而反复重写正文。
+    data = ctx.site.mark_ai_posts(
+        post_ids=ids,
+        note=str(note_arg if note_arg is not None else (ai_cfg.get("note") or "")),
+        tag=str(tag_arg if tag_arg is not None else (ai_cfg.get("tag") or "AI生成")),
+        badge=str(ai_cfg.get("badge") or "AI 自动化整理发布"),
+        dry_run=bool(args.get("dry_run", False)),
+    )
+    return {
+        "count": data.get("count", len(data.get("results") or [])),
+        "dry_run": data.get("dry_run", False),
+        "results": data.get("results", []),
     }
 
 
@@ -1318,6 +1368,7 @@ TOOL_DEFS: list[dict] = [
                 "title": {"type": "string"},
                 "status": {"type": "string", "enum": ["draft", "publish", "pending", "private"]},
                 "categories": {"type": "array", "items": {"type": "integer"}},
+                "topics": {"type": "array", "items": {"type": "integer"}, "description": "专题 topics 分类法的 term ID；默认 [wordpress.topic_id]"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "meta": {"type": "object", "description": "覆盖默认 titles_moshi / text / text_bg_color"},
                 "author": {"type": "integer"},
@@ -1341,6 +1392,19 @@ TOOL_DEFS: list[dict] = [
             }
         ),
     },
+    {
+        "name": "mark_existing_articles",
+        "description": "给已发布文章补 AI 标识（顶部标签 + 文首声明 + AI生成 标签 + post meta），幂等；需要 bridge 模式。会改正文，建议先 dry_run。",
+        "inputSchema": _schema(
+            {
+                "post_ids": {"type": "array", "items": {"type": "integer"}, "description": "要补标的文章 ID"},
+                "note": {"type": "string", "description": "覆盖文首 AI 声明文案"},
+                "tag": {"type": "string", "description": "标签名，默认 AI生成"},
+                "dry_run": {"type": "boolean", "description": "只预览会改哪些，不写站点"},
+            },
+            ["post_ids"],
+        ),
+    },
 ]
 
 HANDLERS: dict[str, Callable[[ToolContext, dict], dict]] = {
@@ -1354,6 +1418,7 @@ HANDLERS: dict[str, Callable[[ToolContext, dict], dict]] = {
     "share_links": share_links,
     "create_article": create_article,
     "pipeline_status": pipeline_status,
+    "mark_existing_articles": mark_existing_articles,
 }
 
 

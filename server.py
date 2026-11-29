@@ -35,6 +35,7 @@ INSTRUCTIONS = (
     "search_sources（找资源和封面）→ screen_images（NudeNet 过滤并上传图）→ "
     "build_package（下载/解压/删引流/打包）→ upload_baidu + upload_quark → share_links → "
     "create_article（Gutenberg 发文，draft/publish）。任意时刻用 pipeline_status 查进度。"
+    "已发布文章可用 mark_existing_articles 补 AI 标识（幂等，建议先 dry_run）。"
     "所有工具按编号幂等：重复调用会跳过已完成阶段，force=true 才重跑。"
 )
 

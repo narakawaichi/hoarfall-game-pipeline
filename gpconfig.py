@@ -43,7 +43,9 @@ DEFAULTS: dict[str, Any] = {
         "comment_mark_key": "zibll_child_comment_mark",
         "pc_category_id": 5,
         "pe_category_id": 9,
-        "topic_category_id": 93,
+        # 专题是独立分类法 topics 的 term，不能塞进 categories（WP 会静默丢掉）。
+        "topic_id": 93,
+        "topic_taxonomy": "topics",
         "author_id": 1,
         "default_status": "draft",
         "template_block_id": 11380,
@@ -101,6 +103,7 @@ DEFAULTS: dict[str, Any] = {
             "enabled": True,
             "add_tag": True,
             "tag": "AI生成",
+            "badge": "AI 自动化整理发布",
             "note": "本文由 AI 自动化流程整理并上传，如遇链接失效或内容问题，欢迎在留言板反馈。",
         },
     },
