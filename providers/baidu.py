@@ -254,10 +254,11 @@ class BaiduCloud(CloudDrive):
             return {"path": local_path, "size": size, "skipped": True}
 
         os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
-        dlink = self.get_dlink(remote_path)
         tmp = local_path + ".part"
         last_error: Exception | None = None
         for attempt in range(1, self.retries + 1):
+            # dlink 有时效，重试时必须重新取，不能缓存到循环外。
+            dlink = self.get_dlink(remote_path)
             try:
                 with self.session.get(
                     dlink,
@@ -286,6 +287,14 @@ class BaiduCloud(CloudDrive):
         raise ProviderError(f"百度下载失败（重试 {self.retries} 次）：{remote_path}：{last_error}")
 
     # ---- 上传 ----
+    def _cancelled(self) -> bool:
+        """由工具层注入 cancel 回调（MCP 取消通知）。"""
+        checker = getattr(self, "cancel", None)
+        try:
+            return bool(checker and checker())
+        except Exception:  # noqa: BLE001
+            return False
+
     def _block_list(self, local_path: str) -> tuple[list[str], int]:
         size = os.path.getsize(local_path)
         blocks: list[str] = []
@@ -327,6 +336,8 @@ class BaiduCloud(CloudDrive):
         with open(local_path, "rb") as fh:
             seq = 0
             while True:
+                if self._cancelled():
+                    raise ProviderError(f"已被用户取消（上传第 {seq} 片前）：{os.path.basename(local_path)}")
                 chunk = fh.read(self.chunk_size)
                 if not chunk:
                     break
@@ -366,7 +377,7 @@ class BaiduCloud(CloudDrive):
                         time.sleep(min(8, attempt * 2))
                 if part_error is not None:
                     raise ProviderError(
-                        f"百度的分片上传失败（第 {seq} 片，重试 {self.retries} 次）：{part_error}"
+                        f"百度分片上传失败（第 {seq} 片，重试 {self.retries} 次）：{part_error}"
                     )
                 seq += 1
 

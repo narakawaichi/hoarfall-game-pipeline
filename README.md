@@ -195,6 +195,8 @@ mark_existing_articles 给已发布文章补 AI 标识（幂等）
 
 单独重跑某一步：加 `"force": true`。例如 `build_package` 传 `force` 会重新下载打包；不传则检测到成品和分卷都在就跳过。
 
+长任务可以中途取消：客户端发 MCP 标准 `notifications/cancelled`（`requestId` 用 `tools/call` 的 id）后，工具会在下一个检查点返回 `isError=true`、文本「失败：已被用户取消」。检查点是逐文件下载、逐层解压、百度逐个分片、双盘逐个上传；**Bandizip 子进程本身不可中断**，只能等当前这一层解压/压缩跑完。已完成的下载与上传进度按幂等规则保留。
+
 > 已经发布、但没有 AI 标识的老文章，用 `mark_existing_articles` 传 `post_ids` 补；先 `dry_run:true` 看会改哪些，再实际执行。重复执行只会返回 `already_marked`。
 
 ---
@@ -369,7 +371,9 @@ mark_existing_articles 给已发布文章补 AI 标识（幂等）
 | `shared` | share_links | 百度+夸克链接都在 |
 | `article` | create_article | 有 `post_id` |
 
-想彻底重来：传 `force: true`；或删掉 `state/state.json` 里对应编号（文件在 `E:\AI\...`，别误删成品）。
+想彻底重来：传 `force: true`；或删掉状态文件里对应编号（`paths.state_dir/state.json`，默认在 `config.json` 旁的 `state/`，别误删成品）。
+
+`upload_quark` 额外用 `quark_progress` 记逐文件进度：中断后重跑只补没传完的分卷，全部完成时该字段会被清空。想整批重传就传 `force: true`。
 
 ---
 
@@ -386,6 +390,7 @@ mark_existing_articles 给已发布文章补 AI 标识（幂等）
 | `paths.bandizip` | `bz.exe` 绝对路径 | Bandizip 安装目录 |
 | `paths.creds_dir` | 凭证目录 | 放 `baidu_cookies.json` |
 | `paths.state_dir` | 状态目录，默认相对 `state` | 可留空用默认 |
+| `paths.ascii_tmp` | 筛图临时目录，必须纯 ASCII 路径 | 留空则用 `<work_root>/ascii_tmp`，再退化到系统临时目录 |
 | `paths.pipeline_script` | 原版 `pipeline.py`；留空则用内置引擎 | 不想复用原实现就留空 |
 | `paths.pipeline_mode` | `auto`（有脚本就调原版）/ `subprocess` / `internal` | 见 8.4 |
 | `paths.node` | `node.exe` 绝对路径 | `where node` |
@@ -489,7 +494,9 @@ MCP 客户端里放 `env`，不要写进 README/仓库。
 30. **下载/压缩很占盘**：`clean_raw` 会删原始下载和解压中间件，但保留成品与解压目录副本。
 31. **bridge 上传大图受 PHP 限制**：`post_max_size` / `upload_max_filesize` 建议 ≥ 16M；不够时 `media-sideload` 会失败（工具会在 `errors` 里报，不会中断整批）。
 32. **简介抓取会去掉 h1 和发布日期**：镜像页从 `<main>` 开始取，源站页从 `article-content` 开始取，都截断到下载区之前。
-33. **AI 标识是四层**：正文开头（`gp-ai-badge` 标签 + `gp-ai-note` 声明）+ `AI生成` 标签 + post meta（`gp_ai_generated` / `gp_ai_tool` / `gp_ai_at`）；装了 bridge 还会在 `wp_head` 输出 `<meta name="ai-generated" content="true">`。新文章自动写在开头；已发布文章用 `mark_existing_articles` 补/挪到开头，幂等。REST 模式没有 head meta，但正文、标签、meta 仍在；`ai_marker:false` 可整体关闭。
+33. **AI 标识是五层**：① 标题前缀（bridge 在 `the_title` 过滤器加的「AI整理」胶囊 `gp-ai-title-prefix`，只在装了 bridge 时出现）② 正文开头的 `gp-ai-badge` 胶囊 + `gp-ai-note` 声明 ③ `AI生成` 标签 ④ post meta（`gp_ai_generated` / `gp_ai_tool` / `gp_ai_at`）⑤ `wp_head` 里的 `<meta name="ai-generated" content="true">`。新文章自动写在开头；已发布文章用 `mark_existing_articles` 补/挪到开头，幂等。REST 模式没有 ① 和 ⑤，但 ②③④ 仍在；`ai_marker:false` 可整体关闭。
+34. **专题不是分类**：`topics` 是独立分类法（锁区游戏 = term 93），要传给 `wp_set_object_terms`；塞进 `categories` 会被 WP 静默丢弃（不报错也不生效）。
+35. **取消只能停在检查点**：`notifications/cancelled` 不会杀 Bandizip / 夸克 CLI 子进程，只会让工具在下一轮循环前退出。
 
 ---
 

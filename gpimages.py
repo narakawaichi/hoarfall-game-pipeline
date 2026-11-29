@@ -22,8 +22,9 @@ UA = (
 )
 
 
-def _ascii_dir(preferred: str = "") -> str:
-    candidates = [preferred, tempfile.gettempdir(), os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "gp_ascii_tmp")]
+def _ascii_dir(preferred: str = "", work_root: str = "") -> str:
+    # 顺序：显式配置 → work_root/ascii_tmp（通常在 D 盘）→ 系统临时目录兜底。
+    candidates = [preferred, os.path.join(work_root, "ascii_tmp") if work_root else "", tempfile.gettempdir()]
     for path in candidates:
         if not path:
             continue
@@ -33,7 +34,9 @@ def _ascii_dir(preferred: str = "") -> str:
                 return os.path.abspath(path)
         except OSError:
             continue
-    raise ProviderError("找不到可写的 ASCII 临时目录，请在 config.json 设置 paths.ascii_tmp")
+    raise ProviderError(
+        "找不到可写的 ASCII 临时目录，请在 config.json 设置 paths.ascii_tmp（或让 paths.work_root 指向纯 ASCII 路径）"
+    )
 
 
 def _ext_of(url: str, content_type: str) -> str:
@@ -66,7 +69,7 @@ class ImageScreener:
         self.blocked = set(cfg.get("images.blocked_classes") or self.BANNED_DEFAULT)
         self.timeout = int(cfg.get("images.download_timeout", 40))
         self.min_bytes = int(cfg.get("images.min_bytes", 2048))
-        self.tmp_dir = _ascii_dir(cfg.path("paths.ascii_tmp", ""))
+        self.tmp_dir = _ascii_dir(cfg.path("paths.ascii_tmp", ""), cfg.path("paths.work_root", ""))
         self._detector = None
 
     # ---- 检测器 ----

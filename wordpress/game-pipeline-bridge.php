@@ -319,7 +319,8 @@ function gp_bridge_create_post($request)
     if (is_array($meta)) {
         foreach ($meta as $key => $value) {
             $key = sanitize_key((string) $key);
-            if ($key === '') {
+            // 以 _ 开头的是 WordPress 内部 meta（_thumbnail_id / _edit_lock 等），一律不覆盖。
+            if ($key === '' || $key[0] === '_') {
                 continue;
             }
             update_post_meta($post_id, $key, is_scalar($value) ? (string) $value : wp_json_encode($value));

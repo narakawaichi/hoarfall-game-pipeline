@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """MCP 工具实现。
 
-十个工具对应完整链路：
+十一个工具对应完整链路：
 collect_requests → dedupe_against_site → search_sources → screen_images
 → build_package → upload_baidu / upload_quark → share_links → create_article
-pipeline_status 随时查进度。
+pipeline_status 随时查进度；mark_existing_articles 给已发布文章补 AI 标识（可选）。
 
 幂等：每一步先看 state.json 里同编号的阶段记录，文件仍在就跳过；force=true 强制重跑。
 """
@@ -30,7 +30,7 @@ from gpmatch import (
     search_index,
     similarity,
 )
-from gparticle import ai_note_block, article_title, build_article, fetch_intro, tags_of
+from gparticle import ai_front, article_title, build_article, fetch_intro, tags_of
 from gpimages import ImageScreener
 from pipeline_core import PipelineEngine, PipelineError, split_volumes
 import providers
@@ -53,12 +53,20 @@ class ToolContext:
         self._site = None
         self._baidu = None
         self._quark = None
+        # MCP 客户端发 notifications/cancelled 时由 server 层塞进来（threading.Event）。
+        self._cancel = None
 
     def emit(self, pct: float, message: str) -> None:
         try:
             self._emit(max(0.0, min(100.0, float(pct))), message)
         except Exception:  # noqa: BLE001 - 进度通知失败不影响业务
             pass
+
+    def cancelled(self) -> bool:
+        try:
+            return bool(self._cancel is not None and self._cancel.is_set())
+        except Exception:  # noqa: BLE001
+            return False
 
     @property
     def site(self):
@@ -70,12 +78,14 @@ class ToolContext:
     def baidu(self):
         if self._baidu is None:
             self._baidu = providers.make_cloud("baidu", self.cfg, self.state)
+            self._baidu.cancel = self.cancelled
         return self._baidu
 
     @property
     def quark(self):
         if self._quark is None:
             self._quark = providers.make_cloud("quark", self.cfg, self.state)
+            self._quark.cancel = self.cancelled
         return self._quark
 
 
@@ -232,6 +242,12 @@ def _packaged_ok(ctx: ToolContext, num: str) -> bool:
     if not dest or not vols or not os.path.isdir(dest):
         return False
     return all(os.path.exists(os.path.join(dest, v)) for v in vols)
+
+
+def _check_cancel(ctx: ToolContext, what: str = "") -> None:
+    """在耗时的逐文件/逐层循环里检查取消通知。"""
+    if ctx.cancelled():
+        raise ToolError("已被用户取消" + (f"（{what}）" if what else ""))
 
 
 def _batch_identity(ctx: ToolContext, num: str) -> dict:
@@ -759,10 +775,13 @@ def build_package(ctx: ToolContext, args: dict) -> dict:
     use_external = mode == "subprocess" or (mode == "auto" and script and os.path.exists(script))
 
     ctx.emit(8, f"开始打包（{'外部 pipeline.py' if use_external else '内置引擎'}）")
+    _check_cancel(ctx, f"打包 {num}")
     if use_external:
         result = _external_pipeline(ctx, num, folder, plat, name, clean_raw)
     else:
-        engine = PipelineEngine(ctx.cfg, ctx.baidu, ctx.state, lambda m: ctx.state.log(num, m))
+        engine = PipelineEngine(
+            ctx.cfg, ctx.baidu, ctx.state, lambda m: ctx.state.log(num, m), cancel=ctx.cancelled
+        )
         info = engine.run(num, folder, plat, name=name, clean_raw=clean_raw)
         result = {
             "dest": info["dest"],
@@ -772,6 +791,7 @@ def build_package(ctx: ToolContext, args: dict) -> dict:
             "elapsed_seconds": info["elapsed_seconds"],
             "engine": "internal",
         }
+    _check_cancel(ctx, f"打包 {num} 收尾")
     groups = split_volumes(result["volumes"])
     ctx.state.stage(
         num,
@@ -823,6 +843,7 @@ def upload_baidu(ctx: ToolContext, args: dict) -> dict:
     total = sum(len(files) for files in groups.values())
     done = 0
     for label, files in groups.items():
+        _check_cancel(ctx, f"百度上传 {num}-{label}")
         dir_name = f"{num}-{label}"
         remote_dir = f"{root}/{dir_name}"
         ctx.emit(5 + 80 * done / max(total, 1), f"上传 {dir_name}")
@@ -834,6 +855,7 @@ def upload_baidu(ctx: ToolContext, args: dict) -> dict:
             existing = {}
         uploaded = []
         for fname in files:
+            _check_cancel(ctx, f"百度上传 {fname}")
             local = os.path.join(dest, fname)
             size = os.path.getsize(local)
             if not force and existing.get(fname) == size:
@@ -862,22 +884,37 @@ def upload_quark(ctx: ToolContext, args: dict) -> dict:
         return {"num": num, "skipped": True, "reason": "夸克已上传；force=true 可重传", **stage}
     groups = _upload_groups(ctx, num, dest)
     cloud = ctx.quark
+    # 逐文件进度：夸克不提供稳定列目录，只能靠 state 记「已传过哪些文件」。
+    progress: dict[str, dict] = {} if force else dict(ctx.state.batch(num).get("quark_progress") or {})
     dirs: list[dict] = []
     total = sum(len(files) for files in groups.values())
     done = 0
     for label, files in groups.items():
+        _check_cancel(ctx, f"夸克上传 {num}-{label}")
         dir_name = f"{num}-{label}"
         ctx.emit(5 + 80 * done / max(total, 1), f"上传夸克 {dir_name}")
-        fid = cloud.ensure_dir(dir_name)
+        saved = progress.get(dir_name) or {}
+        fid = str(saved.get("fid") or "") or cloud.ensure_dir(dir_name)
+        done_files = set(saved.get("files") or [])
         uploaded = []
         for fname in files:
+            _check_cancel(ctx, f"夸克上传 {fname}")
             local = os.path.join(dest, fname)
+            size = os.path.getsize(local)
+            if fname in done_files:
+                uploaded.append({"name": fname, "size": size, "fid": fid, "skipped": True})
+                done += 1
+                continue
             info = cloud.upload_to_fid(local, fid)
-            uploaded.append({"name": fname, "size": os.path.getsize(local), "fid": info.get("fid")})
+            uploaded.append({"name": fname, "size": size, "fid": info.get("fid"), "skipped": False})
             done += 1
-            ctx.state.log(num, f"夸克上传 {fname} {os.path.getsize(local) / 1024 ** 2:.0f}MB")
+            done_files.add(fname)
+            progress[dir_name] = {"fid": fid, "files": sorted(done_files)}
+            ctx.state.update(num, quark_progress=progress)
+            ctx.state.log(num, f"夸克上传 {fname} {size / 1024 ** 2:.0f}MB")
         dirs.append({"name": dir_name, "fid": fid, "files": uploaded})
     payload = {"num": num, "dest": dest, "dirs": dirs}
+    ctx.state.update(num, quark_progress={})
     ctx.state.stage(num, "uploaded_quark", payload)
     ctx.emit(100, "夸克上传完成")
     return payload
@@ -952,7 +989,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
     shared = ctx.state.get_stage(num, "shared")
     baidu_links = args.get("baidu_links") or shared.get("baidu") or []
     quark_links = args.get("quark_links") or shared.get("quark") or []
-    if (len(baidu_links) < 2 or len(quark_links) < 2) and args.get("auto_share"):
+    if (len(baidu_links) < 2 or len(quark_links) < 2) and args.get("auto_share") and not dry_run:
         links = share_links(ctx, {"num": num, "force": force})
         baidu_links = links.get("baidu") or baidu_links
         quark_links = links.get("quark") or quark_links
@@ -967,9 +1004,15 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
     source_stage = ctx.state.get_stage(num, "source")
     source_url = str(args.get("source_url") or (source_stage.get("best") or {}).get("page_url") or "")
     if not source_url and args.get("auto_source", True):
-        found = search_sources(ctx, {"game": game, "num": num, "limit": 3})
+        lookup: dict[str, Any] = {"game": game, "limit": 3}
+        if not dry_run:
+            lookup["num"] = num  # num 为空时 search_sources 不写 state
+        found = search_sources(ctx, lookup)
         source_url = (found.get("best") or {}).get("page_url") or ""
-        source_stage = ctx.state.get_stage(num, "source")
+        if not dry_run:
+            source_stage = ctx.state.get_stage(num, "source")
+        else:
+            source_stage = {"best": found.get("best") or {}}
 
     image_urls = [str(u) for u in (args.get("image_urls") or [])]
     image_ids: list[int] = []
@@ -982,14 +1025,18 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         screened = screen_images(
             ctx,
             {
-                "num": num,
+                "num": "" if dry_run else num,  # 不写 images 阶段
                 "images": (source_stage.get("best") or {}).get("images") or [],
                 "cover": (source_stage.get("best") or {}).get("cover") or "",
-                "upload": True,
+                "upload": not dry_run,  # 不传媒体库
             },
         )
-        image_urls = [k.get("att_url") for k in screened.get("kept", []) if k.get("att_url")]
-        image_ids = [int(k["attachment_id"]) for k in screened.get("kept", []) if k.get("attachment_id")]
+        kept = screened.get("kept", [])
+        if dry_run:
+            image_urls = [k.get("att_url") or k.get("url") for k in kept if k.get("att_url") or k.get("url")]
+        else:
+            image_urls = [k.get("att_url") for k in kept if k.get("att_url")]
+            image_ids = [int(k["attachment_id"]) for k in kept if k.get("attachment_id")]
 
     intro_lines = args.get("intro_lines")
     if intro_lines is None:
@@ -1022,7 +1069,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         quark_links=quark_links,
         baidu_links=baidu_links,
         intro_lines=intro_lines,
-        enc_prefix=str(ctx.cfg.get("wordpress.link_encrypt_prefix", "https://enc.hoarfall.cn/netdisk/")),
+        enc_prefix=str(ctx.cfg.get("wordpress.link_encrypt_prefix") or ""),
         template_block=template_block,
     )
 
@@ -1033,8 +1080,9 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         ai_cfg = {}
     ai_enabled = bool(args.get("ai_marker", ai_cfg.get("enabled", True)))
     ai_note = str(args.get("ai_note") or ai_cfg.get("note") or "")
+    ai_badge = str(args.get("ai_badge") or ai_cfg.get("badge") or "")
     if ai_enabled:
-        content = ai_note_block(ai_note) + "\n\n" + content
+        content = ai_front(ai_note, ai_badge) + "\n\n" + content
 
     status = str(args.get("status") or ctx.cfg.get("wordpress.default_status", "draft")).lower()
     if status not in ("draft", "publish", "pending", "private"):
@@ -1042,8 +1090,21 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
     categories = args.get("categories")
     if not categories:
         main_cat = int(ctx.cfg.get("wordpress.pe_category_id" if plat == "PC+PE" else "wordpress.pc_category_id", 5))
-        topic_cat = int(ctx.cfg.get("wordpress.topic_category_id", 93) or 0)
-        categories = [main_cat] + ([topic_cat] if topic_cat and topic_cat != main_cat else [])
+        categories = [main_cat]
+    topics = args.get("topics")
+    if topics is None:
+        # 兼容旧配置键名 topic_category_id
+        topic_id = int(ctx.cfg.get("wordpress.topic_id") or ctx.cfg.get("wordpress.topic_category_id") or 0)
+        topics = [topic_id] if topic_id > 0 else []
+    clean_topics: list[int] = []
+    for item in topics or []:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            raise ToolError(f"topics 含非整数：{item!r}")
+        if value > 0 and value not in clean_topics:
+            clean_topics.append(value)
+    topics = clean_topics
     tags = args.get("tags")
     if tags is None:
         tags = tags_of(title, ctx.cfg.get("article.tag_map"))
@@ -1072,6 +1133,8 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         "tags": tags,
         "meta": meta,
     }
+    if topics:
+        payload["topics"] = topics
     if image_ids:
         payload["featured_media"] = image_ids[0]
 
@@ -1082,6 +1145,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
             "title": title,
             "status": status,
             "categories": payload["categories"],
+            "topics": payload.get("topics", []),
             "tags": tags,
             "meta": meta,
             "images": image_urls,
@@ -1106,6 +1170,7 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         "quark": quark_links,
         "source_url": source_url,
         "categories": payload["categories"],
+        "topics": payload.get("topics", []),
         "tags": tags,
         "meta": meta,
         "ai_generated": ai_enabled,
@@ -1181,6 +1246,47 @@ def pipeline_status(ctx: ToolContext, args: dict) -> dict:
             "create_article": "生成并发布文章",
             "done": "全流程完成",
         },
+    }
+
+
+# ---------------------------------------------------------------- 工具 11
+
+def mark_existing_articles(ctx: ToolContext, args: dict) -> dict:
+    """给已发布文章补 AI 标识；会改正文，务必先 dry_run。"""
+    raw_ids = args.get("post_ids") or []
+    if not isinstance(raw_ids, list):
+        raw_ids = [raw_ids]
+    ids: list[int] = []
+    for item in raw_ids:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            raise ToolError(f"post_ids 含非整数：{item!r}")
+        if value > 0 and value not in ids:
+            ids.append(value)
+    if not ids:
+        raise ToolError("缺少 post_ids（要补 AI 标识的文章 ID）")
+    if len(ids) > 200:
+        raise ToolError("一次最多 200 篇")
+    ai_cfg = ctx.cfg.get("article.ai_marker")
+    if ai_cfg is False:
+        ai_cfg = {"enabled": False}
+    elif not isinstance(ai_cfg, dict):
+        ai_cfg = {}
+    note_arg = args.get("note")
+    tag_arg = args.get("tag")
+    # 注意：note 必须与 Python 侧默认文案一致，否则 PHP 会判成「没标过」而反复重写正文。
+    data = ctx.site.mark_ai_posts(
+        post_ids=ids,
+        note=str(note_arg if note_arg is not None else (ai_cfg.get("note") or "")),
+        tag=str(tag_arg if tag_arg is not None else (ai_cfg.get("tag") or "AI生成")),
+        badge=str(ai_cfg.get("badge") or "AI 自动化整理发布"),
+        dry_run=bool(args.get("dry_run", False)),
+    )
+    return {
+        "count": data.get("count", len(data.get("results") or [])),
+        "dry_run": data.get("dry_run", False),
+        "results": data.get("results", []),
     }
 
 
@@ -1318,12 +1424,14 @@ TOOL_DEFS: list[dict] = [
                 "title": {"type": "string"},
                 "status": {"type": "string", "enum": ["draft", "publish", "pending", "private"]},
                 "categories": {"type": "array", "items": {"type": "integer"}},
+                "topics": {"type": "array", "items": {"type": "integer"}, "description": "专题 topics 分类法的 term ID；默认 [wordpress.topic_id]"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "meta": {"type": "object", "description": "覆盖默认 titles_moshi / text / text_bg_color"},
                 "author": {"type": "integer"},
-                "dry_run": {"type": "boolean", "description": "只生成 HTML，不调站点"},
+                "dry_run": {"type": "boolean", "description": "只返回标题/HTML/分类标签/专题：不写站点、不传媒体库、不写 state（仍需联网抓镜像与图片做检测）"},
                 "ai_marker": {"type": "boolean", "description": "是否写入 AI 标识（默认取 config.article.ai_marker.enabled）"},
-                "ai_note": {"type": "string", "description": "覆盖文末 AI 声明文案"},
+                "ai_note": {"type": "string", "description": "覆盖文首 AI 声明文案"},
+                "ai_badge": {"type": "string", "description": "覆盖文首 AI 胶囊文案（默认 AI 自动化整理发布）"},
                 "auto_images": {"type": "boolean", "description": "没有图片时自动搜图+检测+上传"},
                 "auto_share": {"type": "boolean", "description": "缺链接时自动调 share_links"},
                 "force": {"type": "boolean"},
@@ -1341,6 +1449,19 @@ TOOL_DEFS: list[dict] = [
             }
         ),
     },
+    {
+        "name": "mark_existing_articles",
+        "description": "给已发布文章补 AI 标识（顶部标签 + 文首声明 + AI生成 标签 + post meta），幂等；需要 bridge 模式。会改正文，建议先 dry_run。",
+        "inputSchema": _schema(
+            {
+                "post_ids": {"type": "array", "items": {"type": "integer"}, "description": "要补标的文章 ID"},
+                "note": {"type": "string", "description": "覆盖文首 AI 声明文案"},
+                "tag": {"type": "string", "description": "标签名，默认 AI生成"},
+                "dry_run": {"type": "boolean", "description": "只预览会改哪些，不写站点"},
+            },
+            ["post_ids"],
+        ),
+    },
 ]
 
 HANDLERS: dict[str, Callable[[ToolContext, dict], dict]] = {
@@ -1354,6 +1475,7 @@ HANDLERS: dict[str, Callable[[ToolContext, dict], dict]] = {
     "share_links": share_links,
     "create_article": create_article,
     "pipeline_status": pipeline_status,
+    "mark_existing_articles": mark_existing_articles,
 }
 
 

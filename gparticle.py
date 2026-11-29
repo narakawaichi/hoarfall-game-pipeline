@@ -62,7 +62,10 @@ DROP_LABELS = {
 DOWNLOAD_MARKERS = ("百度网盘：", "移动云盘：", "UC网盘：", "夸克网盘：", "阿里云盘：", "百度网盘", "夸克网盘")
 
 
-def enc(url: str, prefix: str = "https://enc.hoarfall.cn/netdisk/") -> str:
+def enc(url: str, prefix: str) -> str:
+    """下载链接加密跳转；prefix 只从配置读（gpconfig 的 wordpress.link_encrypt_prefix）。"""
+    if not prefix:
+        raise ValueError("缺少加密前缀：config.json 的 wordpress.link_encrypt_prefix")
     raw = base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
     return prefix.rstrip("/") + "/" + raw
 
@@ -151,7 +154,7 @@ def build_article(
     quark_links: Iterable[str],
     baidu_links: Iterable[str],
     intro_lines: Iterable[str],
-    enc_prefix: str = "https://enc.hoarfall.cn/netdisk/",
+    enc_prefix: str = "",
     template_block: str = "",
 ) -> str:
     quark = [enc(u, enc_prefix) for u in list(quark_links)[:2]]
@@ -198,17 +201,38 @@ def build_article(
     return "\n\n".join(blocks)
 
 
-def ai_note_block(note: str) -> str:
-    """文末 AI 声明：可见、可被主题样式覆盖，不依赖主题改动。"""
+def _wp_esc_html(text: str) -> str:
+    """对齐 WordPress esc_html（ENT_QUOTES）：单双引号也要转义。"""
+    return html.escape(text, quote=False).replace('"', "&quot;").replace("'", "&#039;")
+
+
+def ai_badge_block(text: str = "") -> str:
+    """文首 AI 胶囊标签；HTML 必须与 PHP gp_bridge_ai_badge_html 逐字节一致。"""
+    text = (text or "").strip() or "AI 自动化整理发布"
+    return (
+        '<!-- wp:paragraph {"className":"gp-ai-badge"} -->\n'
+        '<p class="gp-ai-badge" style="display:inline-block;margin:0 0 16px;padding:3px 10px;'
+        'border-radius:999px;background:#f1f3f5;color:#666;font-size:12px;'
+        'border:1px solid #e2e5e8;">' + _wp_esc_html(text) + '</p>\n'
+        '<!-- /wp:paragraph -->'
+    )
+
+
+def ai_note_block(note: str = "") -> str:
+    """文首 AI 声明：可见、可被主题样式覆盖，不依赖主题改动。"""
     text = (note or "").strip() or "本文由 AI 自动化流程整理并上传。"
-    safe = html.escape(text, quote=False)
     return (
         '<!-- wp:paragraph {"className":"gp-ai-note"} -->\n'
         '<p class="gp-ai-note" style="color:#8a8a8a;font-size:13px;line-height:1.7;'
         'border-top:1px dashed #ddd;padding-top:10px;margin-top:24px;">'
         "<strong>AI 声明：</strong>%s</p>\n"
-        "<!-- /wp:paragraph -->" % safe
+        "<!-- /wp:paragraph -->" % _wp_esc_html(text)
     )
+
+
+def ai_front(note: str = "", badge: str = "") -> str:
+    """文首 AI 标识：badge + 空行 + note，顺序与 bridge mark-ai 一致。"""
+    return ai_badge_block(badge) + "\n\n" + ai_note_block(note)
 
 
 def article_title(num: str, game: str, plat: str, prefix: str | None = None) -> str:
