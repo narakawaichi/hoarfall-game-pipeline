@@ -1,0 +1,9 @@
+# 运行时依赖（Python 3.9+，本机 3.12 已验证）
+requests>=2.28
+nudenet>=3.4
+onnxruntime>=1.15
+Pillow>=9.0
+opencv-python-headless>=4.8
+
+# 可选：需要用浏览器登录态抓有 JS 的站点时再装
+# playwright>=1.40

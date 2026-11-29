@@ -1,0 +1,158 @@
+{
+  "_comment": "复制为 config.json 再改。带 <...> 的值都要换成你自己的；凭证不要写进本文件（走环境变量或 creds 目录）。",
+  "paths": {
+    "work_root": "D:\\game-pipeline\\work",
+    "download_dir": "D:\\game-pipeline\\out",
+    "bandizip": "C:\\Program Files\\Bandizip\\bz.exe",
+    "creds_dir": "D:\\game-pipeline\\creds",
+    "state_dir": "state",
+    "ascii_tmp": "",
+    "pipeline_script": "",
+    "pipeline_mode": "auto",
+    "node": "node",
+    "quark_cli": "D:\\quark-cli\\scripts\\quark-drive.cjs"
+  },
+  "baidu": {
+    "cookies_file": "baidu_cookies.json",
+    "upload_root": "/游戏补档",
+    "share_pwd": "0000",
+    "chunk_mb": 4,
+    "timeout": 600,
+    "retries": 3
+  },
+  "quark": {
+    "parent_fid": "<夸克目标目录的 fid>",
+    "session_id": "",
+    "session_input": ""
+  },
+  "wordpress": {
+    "base_url": "https://www.hoarfall.com",
+    "mode": "bridge",
+    "bridge_path": "/wp-json/game-pipeline/v1",
+    "key_env": "GAME_PIPELINE_KEY",
+    "rest_user": "<REST 模式才需要：WordPress 用户名>",
+    "app_password_env": "WP_APP_PASSWORD",
+    "request_board_post_id": 4337,
+    "comment_mark_key": "zibll_child_comment_mark",
+    "pc_category_id": 5,
+    "pe_category_id": 9,
+    "topic_id": 93,
+    "topic_taxonomy": "topics",
+    "author_id": 1,
+    "default_status": "draft",
+    "template_block_id": 11380,
+    "link_encrypt_prefix": "https://enc.example.com/netdisk/",
+    "titles_meta": {
+      "titles_moshi": "text",
+      "text": "站友求档",
+      "text_bg_color": "jb-green"
+    }
+  },
+  "source": {
+    "index_url": "https://mirror.example/search-data.js",
+    "page_base": "https://mirror.example/",
+    "fallback_search": "https://source.example/?s={q}",
+    "referer": "https://mirror.example/",
+    "index_thumb_base": "https://mirror.example/"
+  },
+  "requests": {
+    "keywords": [
+      "求",
+      "跪求",
+      "求个",
+      "有没有",
+      "谁有",
+      "找",
+      "补档",
+      "想要",
+      "求资源",
+      "求档"
+    ],
+    "exclude_keywords": [
+      "谢谢分享",
+      "好评",
+      "报错",
+      "解压密码错误",
+      "怎么玩",
+      "闪退",
+      "黑屏",
+      "白屏",
+      "打不开",
+      "卡住",
+      "没有中文"
+    ],
+    "min_length": 2,
+    "max_length": 60,
+    "max_scan": 500
+  },
+  "images": {
+    "nudenet_model": "",
+    "threshold": 0.35,
+    "max_per_post": 5,
+    "blocked_classes": [
+      "FEMALE_GENITALIA_EXPOSED",
+      "MALE_GENITALIA_EXPOSED",
+      "FEMALE_BREAST_EXPOSED",
+      "BUTTOCKS_EXPOSED",
+      "ANUS_EXPOSED"
+    ],
+    "download_timeout": 40,
+    "min_bytes": 2048
+  },
+  "dedupe": {
+    "max_site_pages": 50,
+    "cache_ttl_hours": 6,
+    "threshold": 0.82,
+    "use_mirror_index": true
+  },
+  "leak_rules": {
+    "_comment": "命中任意一项就删除；文件名和文件夹名都匹配，不设白名单。源站换名字就往这里加词。",
+    "name_keywords": [
+      "免责声明",
+      "点我检查更新",
+      "翻译工具",
+      "小黄油",
+      "更多单机游戏",
+      "更多资源",
+      "更多游戏",
+      "扫码免费下载",
+      "扫码下载",
+      "关注公众号",
+      "微信公众号",
+      "官方群",
+      "交流群",
+      "玩家群",
+      "推广",
+      "广告",
+      "解压密码请看",
+      "acgyx",
+      "acgyxj",
+      "acgjlb",
+      "agxj"
+    ],
+    "extensions": [
+      ".url",
+      ".website",
+      ".lnk"
+    ]
+  },
+  "download_url_files": [
+    "D:\\game-pipeline\\urls\\本站1.url",
+    "D:\\game-pipeline\\urls\\本站2.url",
+    "D:\\game-pipeline\\urls\\本站3.url",
+    "D:\\game-pipeline\\urls\\本站4.url"
+  ],
+  "pack": {
+    "format": "7z",
+    "level": 5,
+    "volume_mb": 2048,
+    "max_volume_mb": 4096,
+    "min_volumes": 2,
+    "timeout": 28800
+  },
+  "article": {
+    "tag_map": null,
+    "intro_max_lines": 120,
+    "image_alt_mode": "game"
+  }
+}
