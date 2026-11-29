@@ -1,4 +1,4 @@
-# 鏈湴杩愯浜х墿
+# 本地运行产物
 state/
 __pycache__/
 *.pyc
@@ -8,5 +8,3 @@ _test_*.json
 
 # 本机实际配置（含路径与 fid），不入库
 config.json
-state/
-

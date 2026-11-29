@@ -7,6 +7,7 @@
     "creds_dir": "D:\\game-pipeline\\creds",
     "state_dir": "state",
     "ascii_tmp": "",
+    "_ascii_tmp_comment": "筛图中间文件目录，必须是纯 ASCII 路径（OpenCV/NudeNet 读不了中文路径）。留空则用 <work_root>/ascii_tmp，再退化到系统临时目录。",
     "pipeline_script": "",
     "pipeline_mode": "auto",
     "node": "node",
@@ -153,6 +154,13 @@
   "article": {
     "tag_map": null,
     "intro_max_lines": 120,
-    "image_alt_mode": "game"
+    "image_alt_mode": "game",
+    "ai_marker": {
+      "enabled": true,
+      "add_tag": true,
+      "tag": "AI生成",
+      "badge": "AI 自动化整理发布",
+      "note": "本文由 AI 自动化流程整理并上传，如遇链接失效或内容问题，欢迎在留言板反馈。"
+    }
   }
 }
