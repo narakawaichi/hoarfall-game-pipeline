@@ -1096,7 +1096,15 @@ def create_article(ctx: ToolContext, args: dict) -> dict:
         # 兼容旧配置键名 topic_category_id
         topic_id = int(ctx.cfg.get("wordpress.topic_id") or ctx.cfg.get("wordpress.topic_category_id") or 0)
         topics = [topic_id] if topic_id > 0 else []
-    topics = [int(x) for x in (topics or []) if int(x) > 0]
+    clean_topics: list[int] = []
+    for item in topics or []:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            raise ToolError(f"topics 含非整数：{item!r}")
+        if value > 0 and value not in clean_topics:
+            clean_topics.append(value)
+    topics = clean_topics
     tags = args.get("tags")
     if tags is None:
         tags = tags_of(title, ctx.cfg.get("article.tag_map"))
